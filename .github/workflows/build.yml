@@ -18,7 +18,18 @@ jobs:
       - name: Extract source
         run: unzip -q pneuma-source.zip
       - name: Install Faust
-        run: brew install faust
+        run: |
+          curl -fL --retry 3 https://github.com/grame-cncm/faust/releases/download/2.95.5/Faust-2.95.5-x64.dmg -o "$RUNNER_TEMP/faust.dmg"
+          mkdir -p "$RUNNER_TEMP/faust-mount"
+          hdiutil attach "$RUNNER_TEMP/faust.dmg" -nobrowse -mountpoint "$RUNNER_TEMP/faust-mount"
+          FAUST_EXE=$(find "$RUNNER_TEMP/faust-mount" -type f -path '*/bin/faust' -print -quit)
+          test -n "$FAUST_EXE"
+          FAUST_ROOT=$(dirname "$(dirname "$FAUST_EXE")")
+          ditto "$FAUST_ROOT" "$RUNNER_TEMP/faust-sdk"
+          hdiutil detach "$RUNNER_TEMP/faust-mount"
+          echo "$RUNNER_TEMP/faust-sdk/bin" >> "$GITHUB_PATH"
+          echo "FAUST_LIB_PATH=$RUNNER_TEMP/faust-sdk/share/faust" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/faust-sdk/bin/faust" --version
       - name: Configure
         run: cmake -S pneuma -B build -DPNEUMA_BUILD=${{ github.run_number }} -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
       - name: Build
@@ -106,3 +117,4 @@ jobs:
           TAG="pneuma-beta-${{ github.run_number }}"
           sed "s|https://github.com/enemy-alias/pneuma/releases/latest/download|https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}|g" pneuma/install.sh > dist/install-pneuma.sh
           gh release create "$TAG" dist/PNEUMA-AU.zip dist/PNEUMA-VST3.zip dist/install-pneuma.sh --target "$GITHUB_SHA" --prerelease --title "Pneuma beta, build ${{ github.run_number }}" --notes "Pneuma AU and VST3 beta. Built from ${GITHUB_SHA::7}; processor tests and AU validation passed."
+

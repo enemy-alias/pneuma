@@ -1,0 +1,108 @@
+name: build-pneuma-beta
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-15-intel
+    env:
+      HAS_CERT: ${{ secrets.MACOS_CERT_P12 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract source
+        run: unzip -q pneuma-source.zip
+      - name: Install Faust
+        run: brew install faust
+      - name: Configure
+        run: cmake -S pneuma -B build -DPNEUMA_BUILD=${{ github.run_number }} -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+      - name: Build
+        run: cmake --build build --config Release -j 4
+      - name: Render test
+        run: |
+          clang++ -O3 -std=c++17 -flto -Ibuild/faustgen -Ipneuma/Source pneuma/tests/render_test.cpp -o build/render_test
+          ./build/render_test
+      - name: Verify controls, balance, silence, and state
+        run: ctest --test-dir build --output-on-failure
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: PNEUMA-Validation
+          path: |
+            build/Testing/Temporary/LastTest.log
+            build/pneuma-instrument.png
+            build/pneuma-effects.png
+      - name: Import Developer ID certificate
+        if: env.HAS_CERT == 'true'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          KC=$RUNNER_TEMP/sign.keychain-db
+          KCPW=$(uuidgen)
+          echo "$MACOS_CERT_P12" | base64 --decode > $RUNNER_TEMP/cert.p12
+          security create-keychain -p "$KCPW" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KCPW" "$KC"
+          security import $RUNNER_TEMP/cert.p12 -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KCPW" "$KC"
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          rm $RUNNER_TEMP/cert.p12
+          echo "SIGN_ID=$(security find-identity -v -p codesigning "$KC" | grep 'Developer ID Application' | head -1 | awk '{print $2}')" >> $GITHUB_ENV
+      - name: Sign and package
+        run: |
+          COMP=$(find build -name "Pneuma.component" -type d -path "*artefacts*" | head -1)
+          VST=$(find build -name "Pneuma.vst3" -type d -path "*artefacts*" | head -1)
+          echo "COMP=$COMP" >> $GITHUB_ENV
+          echo "VST=$VST" >> $GITHUB_ENV
+          if [ -n "$SIGN_ID" ]; then
+            for B in "$COMP" "$VST"; do codesign --force --deep --options runtime --timestamp -s "$SIGN_ID" "$B"; done
+          else
+            for B in "$COMP" "$VST"; do codesign --force --deep -s - "$B"; done
+          fi
+          mkdir -p dist
+          ditto -c -k --keepParent "$COMP" dist/PNEUMA-AU.zip
+          ditto -c -k --keepParent "$VST" dist/PNEUMA-VST3.zip
+      - name: Notarise and staple
+        if: env.SIGN_ID != ''
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          for Z in dist/PNEUMA-AU.zip dist/PNEUMA-VST3.zip; do
+            xcrun notarytool submit "$Z" --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --timeout 30m
+          done
+          xcrun stapler staple "$COMP"
+          xcrun stapler staple "$VST"
+          rm dist/*.zip
+          ditto -c -k --keepParent "$COMP" dist/PNEUMA-AU.zip
+          ditto -c -k --keepParent "$VST" dist/PNEUMA-VST3.zip
+      - name: Validate with auval
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          rm -rf ~/Library/Audio/Plug-Ins/Components/Pneuma.component
+          ditto -x -k dist/PNEUMA-AU.zip ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          sleep 2
+          auval -v aumu Pnma Intm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PNEUMA-AU
+          path: dist/PNEUMA-AU.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PNEUMA-VST3
+          path: dist/PNEUMA-VST3.zip
+      - name: Publish Pneuma beta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="pneuma-beta-${{ github.run_number }}"
+          sed "s|https://github.com/enemy-alias/pneuma/releases/latest/download|https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}|g" pneuma/install.sh > dist/install-pneuma.sh
+          gh release create "$TAG" dist/PNEUMA-AU.zip dist/PNEUMA-VST3.zip dist/install-pneuma.sh --target "$GITHUB_SHA" --prerelease --title "Pneuma beta, build ${{ github.run_number }}" --notes "Pneuma AU and VST3 beta. Built from ${GITHUB_SHA::7}; processor tests and AU validation passed."

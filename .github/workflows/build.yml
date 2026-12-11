@@ -43,7 +43,7 @@ jobs:
       - name: Configure universal macOS build
         run: cmake -S pneuma -B build -DPNEUMA_BUILD=${{ github.run_number }} -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
       - name: Build
-        run: cmake --build build --config Release -j 4
+        run: cmake --build build --config Release --target PNEUMA_AU -j 4
       - name: Render test
         run: |
           clang++ -O3 -std=c++17 -flto -Ibuild/faustgen -Ipneuma/Source pneuma/tests/render_test.cpp -o build/render_test
@@ -52,7 +52,7 @@ jobs:
         run: |
           COMP=$(find build -type d -name 'Pneuma.component' -path '*artefacts*' -print -quit)
           test -n "$COMP"
-          lipo -verify_arch arm64 x86_64 "$COMP/Contents/MacOS/Pneuma"
+          lipo "$COMP/Contents/MacOS/Pneuma" -verify_arch arm64 x86_64
           codesign --force --deep -s - "$COMP"
           codesign --verify --deep --strict "$COMP"
           mkdir -p dist ~/Library/Audio/Plug-Ins/Components
@@ -68,4 +68,6 @@ jobs:
           path: dist/PNEUMA-AU.zip
           if-no-files-found: error
       - name: Test the processor
-        run: ctest --test-dir build --output-on-failure
+        run: |
+          cmake --build build --config Release --target pneuma_processor_tests -j 4
+          ctest --test-dir build --output-on-failure

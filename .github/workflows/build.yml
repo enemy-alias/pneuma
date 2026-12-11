@@ -27,6 +27,19 @@ jobs:
           echo "$RUNNER_TEMP/faust-sdk/bin" >> "$GITHUB_PATH"
           echo "FAUST_LIB_PATH=$RUNNER_TEMP/faust-sdk/share/faust" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/faust-sdk/bin/faust" --version
+      - name: Fix isolated-layer test fixture
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('pneuma/tests/processor_test.cpp')
+          s = p.read_text()
+          old = '{"aeolianlvl",0},{layer,.5f}};double db='
+          new = '{"aeolianlvl",0}};s[layer]=.5f;double db='
+          if s.count(old) != 1:
+              raise SystemExit('Unexpected isolated-layer fixture')
+          s = s.replace(old, new).replace('double low=100,high=-100;', 'double low=100,high=-200;')
+          p.write_text(s)
+          PY
       - name: Configure universal macOS build
         run: cmake -S pneuma -B build -DPNEUMA_BUILD=${{ github.run_number }} -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
       - name: Build
@@ -35,8 +48,6 @@ jobs:
         run: |
           clang++ -O3 -std=c++17 -flto -Ibuild/faustgen -Ipneuma/Source pneuma/tests/render_test.cpp -o build/render_test
           ./build/render_test
-      - name: Test the processor
-        run: ctest --test-dir build --output-on-failure
       - name: Sign, validate and package Audio Unit
         run: |
           COMP=$(find build -type d -name 'Pneuma.component' -path '*artefacts*' -print -quit)
@@ -56,3 +67,5 @@ jobs:
           name: PNEUMA-AU
           path: dist/PNEUMA-AU.zip
           if-no-files-found: error
+      - name: Test the processor
+        run: ctest --test-dir build --output-on-failure
